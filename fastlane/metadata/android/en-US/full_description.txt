@@ -1,0 +1,28 @@
+Follow how your Steam games are doing, straight from your phone.
+
+Wishlist Counter is an open-source companion for Steamworks developers. It shows your daily reports in clear charts, can notify you about new wishlists, and puts your numbers on your home screen.
+
+WISHLISTS
+• Daily additions, net change and an estimated running balance
+• Removals, purchases, gifts and conversion rate
+• Top countries, languages and platforms
+
+SALES
+• Gross and net revenue in USD, units and average price
+• Refund rate and key activations
+
+COMMUNITY
+• Live player count, price and discount
+• Review score, recent reviews and achievement statistics
+
+MADE TO STAY PRIVATE
+• No account, ads, analytics or developer server
+• Your key is encrypted on your device and sent only to Steam
+• Delete everything at any time
+
+WHAT YOU NEED
+Wishlist and sales reports require a Steamworks partner account and your own Financial API key. Public store data works without a key, and you can explore the whole app with built-in demo data first.
+
+Steam updates reports at least daily, so the figures are not real-time.
+
+Unofficial tool. Not affiliated with, endorsed, or sponsored by Valve Corporation. Steam and Steamworks are trademarks of Valve Corporation.
