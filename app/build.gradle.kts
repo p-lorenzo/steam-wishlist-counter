@@ -4,14 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
-    namespace = "dev.wishlist.counter"
+    namespace = "io.github.p_lorenzo.wishlistcounter"
     compileSdk = 36
     defaultConfig {
-        applicationId = "dev.wishlist.counter"
+        applicationId = "io.github.p_lorenzo.wishlistcounter"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

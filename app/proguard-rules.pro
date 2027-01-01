@@ -1,2 +1,2 @@
--keep class dev.wishlist.counter.** { *; }
+-keep class io.github.p_lorenzo.wishlistcounter.** { *; }
 -dontwarn java.lang.invoke.StringConcatFactory

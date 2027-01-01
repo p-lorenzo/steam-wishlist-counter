@@ -1,4 +1,4 @@
-package dev.wishlist.counter
+package io.github.p_lorenzo.wishlistcounter
 
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
