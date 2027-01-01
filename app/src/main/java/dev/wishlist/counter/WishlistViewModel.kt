@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
@@ -24,6 +25,7 @@ data class UiState(
     val status: String = "",
     val lastSync: Map<Long, String?> = emptyMap(),
     val ready: Boolean = false,
+    val demo: Boolean = false,
 )
 
 class WishlistViewModel(application: Application) : AndroidViewModel(application) {
@@ -56,6 +58,7 @@ class WishlistViewModel(application: Application) : AndroidViewModel(application
                 hasKey = app.key.read() != null,
                 lastSync = games.associate { it.id to app.store.lastSync(it.id) },
                 ready = true,
+                demo = app.preferences.demo,
             )
         }
     }
@@ -82,8 +85,27 @@ class WishlistViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun addGame(id: Long, fallbackName: String) = operation {
-        if (app.store.games().any { it.id == id }) return@operation "That AppID is already monitored."
+    /** Steam is never contacted for the fictional demo games. */
+    private fun steamOperation(block: suspend () -> String) = operation {
+        if (app.preferences.demo) "Not available with demo data. Exit the demo to use your own games." else block()
+    }
+
+    fun startDemo() = operation {
+        locked { app.startDemo() }
+        WishlistWidget.updateAll(app)
+        "Showing synthetic demo data."
+    }
+
+    fun stopDemo() = operation {
+        locked { app.stopDemo() }
+        WishlistWidget.updateAll(app)
+        "Demo data removed."
+    }
+
+    private suspend fun locked(block: () -> Unit) = app.sync.mutex.withLock { block() }
+
+    fun addGame(id: Long, fallbackName: String) = steamOperation {
+        if (app.store.games().any { it.id == id }) return@steamOperation "That AppID is already monitored."
         var metadata: Game? = null
         try {
             metadata = app.client.metadata(id)
@@ -99,41 +121,38 @@ class WishlistViewModel(application: Application) : AndroidViewModel(application
         else "${game.name} added from Steam. Sync to load private wishlist & sales reports."
     }
 
-    fun refreshMetadata(game: Game) = operation {
-        runCatching { app.store.saveCommunity(app.client.communitySnapshot(game.id)) }
-        val metadata = app.client.metadata(game.id) ?: return@operation "Community stats refreshed; no public store metadata available."
+    fun refreshMetadata(game: Game) = steamOperation {
+        runCatching { app.store.saveCommunity(app.client.communitySnapshot(game.id, app.store.community(game.id))) }
+        val metadata = app.client.metadata(game.id) ?: return@steamOperation "Community stats refreshed; no public store metadata available."
         app.store.saveGame(metadata.copy(baseline = game.baseline, baselineDate = game.baselineDate))
         WishlistWidget.updateAll(app)
         "Store metadata & community stats refreshed."
     }
 
-    fun refreshCommunity(game: Game) = operation {
-        val snapshot = app.client.communitySnapshot(game.id)
+    fun refreshCommunity(game: Game) = steamOperation {
+        val snapshot = app.client.communitySnapshot(game.id, app.store.community(game.id))
         app.store.saveCommunity(snapshot)
         "Store & community metrics updated."
     }
 
-    fun saveKey(value: String) = operation {
-        app.sync.mutex.lock()
-        try {
+    fun saveKey(value: String) = steamOperation {
+        locked {
             app.key.save(value)
-        } finally {
-            app.sync.mutex.unlock()
+            app.store.resetSalesProgress()
         }
         "Financial key saved on this device."
     }
 
     fun removeKey() = operation {
-        app.sync.mutex.lock()
-        try {
-            app.key.clear()
-        } finally {
-            app.sync.mutex.unlock()
-        }
+        locked { app.key.clear() }
         "Financial key removed. Cached reports remain available."
     }
 
     fun sync(from: LocalDate) = operation {
+        if (app.preferences.demo) {
+            locked { app.startDemo() }
+            return@operation "Demo data regenerated through today."
+        }
         app.sync.sync(from) { progress -> mutable.update { it.copy(status = progress) } }
     }
 
@@ -150,26 +169,17 @@ class WishlistViewModel(application: Application) : AndroidViewModel(application
         else "Baseline saved. Daily balances are now anchored to this count."
     }
 
-    fun removeGame(game: Game) = operation {
-        app.sync.mutex.lock()
-        try {
+    fun removeGame(game: Game) = steamOperation {
+        locked {
             app.store.removeGame(game.id)
-        } finally {
-            app.sync.mutex.unlock()
+            app.preferences.clearRule(game.id)
         }
         WishlistWidget.updateAll(app)
         "${game.name} removed from this device."
     }
 
     fun clearAll() = operation {
-        app.sync.mutex.lock()
-        try {
-            app.key.clear()
-            app.store.clear()
-            app.preferences.clear()
-        } finally {
-            app.sync.mutex.unlock()
-        }
+        locked { app.clearAll() }
         app.scheduleSync()
         WishlistWidget.updateAll(app)
         "All local games, reports, preferences, and credentials deleted."

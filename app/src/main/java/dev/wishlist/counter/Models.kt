@@ -155,6 +155,25 @@ fun inQuietHours(rule: AlertRule, now: LocalTime): Boolean {
     }
 }
 
+/**
+ * Steam keeps today's and yesterday's reports open. A day is final only once it was requested
+ * after that window closed, otherwise a partial count would stay cached forever.
+ */
+fun needsWishlistRequest(date: LocalDate, checkedOn: LocalDate?): Boolean =
+    checkedOn == null || checkedOn < date.plusDays(2)
+
+/** Percentage of all positive activity, not just of the rows that happen to be displayed. */
+fun breakdownShare(value: Long, all: List<BreakdownEntry>, metric: (BreakdownEntry) -> Long): Double {
+    val total = all.sumOf { metric(it).coerceAtLeast(0L) }
+    return if (total > 0) value.coerceAtLeast(0L) * 100.0 / total else 0.0
+}
+
+/** Keeps both ends of the distribution so the "Top" and "Rarest" views are both truthful. */
+fun achievementExtremes(all: List<AchievementStat>, each: Int = 12): List<AchievementStat> {
+    val sorted = all.sortedByDescending { it.percent }
+    return if (sorted.size <= each * 2) sorted else sorted.take(each) + sorted.takeLast(each)
+}
+
 /** Never notify twice when a provisional count decreases and later recovers. */
 fun unseenAdditions(previousHigh: Long, current: Long): Long = (current - previousHigh).coerceAtLeast(0)
 

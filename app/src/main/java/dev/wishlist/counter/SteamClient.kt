@@ -26,53 +26,8 @@ data class ChangedDatesResponse(
 )
 
 /** Public metadata and private financial reporting have separate hosts and credentials. */
-class SteamClient {
-    private fun request(url: String, financialKey: String? = null): JSONObject {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 20_000
-        connection.instanceFollowRedirects = false
-        connection.setRequestProperty("Accept", "application/json")
-        if (financialKey != null) {
-            check(URL(url).host == "partner.steam-api.com")
-            connection.setRequestProperty("x-webapi-key", financialKey)
-        }
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                throw SteamFailure(
-                    when (code) {
-                        401, 403 -> "Steam rejected access. Check the Financial API key and AppID permissions."
-                        429 -> "Steam is rate limiting requests. Try again later."
-                        else -> "Steam returned HTTP $code. Try again later."
-                    },
-                    code == 429 || code >= 500,
-                )
-            }
-            val body = connection.inputStream.bufferedReader().use { reader ->
-                val output = StringBuilder()
-                val buffer = CharArray(8192)
-                while (true) {
-                    val n = reader.read(buffer)
-                    if (n < 0) break
-                    output.append(buffer, 0, n)
-                    if (output.length > 4_000_000) throw SteamFailure("Steam returned an unexpectedly large response.")
-                }
-                output.toString()
-            }
-            return try {
-                JSONObject(body)
-            } catch (_: Exception) {
-                throw SteamFailure("Steam returned an unreadable response.")
-            }
-        } catch (e: SteamFailure) {
-            throw e
-        } catch (_: IOException) {
-            throw SteamFailure("Could not reach Steam. Cached data is still available.", true)
-        } finally {
-            connection.disconnect()
-        }
-    }
+class SteamClient(private val transport: (url: String, financialKey: String?) -> JSONObject = ::steamRequest) {
+    private fun request(url: String, financialKey: String? = null): JSONObject = transport(url, financialKey)
 
     suspend fun metadata(id: Long): Game? = withContext(Dispatchers.IO) {
         val result = request("https://store.steampowered.com/api/appdetails?appids=$id&l=english").optJSONObject(id.toString()) ?: return@withContext null
@@ -148,7 +103,7 @@ class SteamClient {
         val response = request(
             "https://partner.steam-api.com/IPartnerFinancialsService/GetChangedDatesForPartner/v001/?highwatermark=$highwatermark",
             key,
-        ).optJSONObject("response") ?: return@withContext ChangedDatesResponse(emptyList(), highwatermark)
+        ).optJSONObject("response") ?: throw SteamFailure("Steam returned no changed sales dates.")
         val datesArray = response.optJSONArray("dates")
         val dates = buildList {
             if (datesArray != null) {
@@ -176,12 +131,12 @@ class SteamClient {
         val byApp = mutableMapOf<Long, MutableAgg>()
         var highwatermarkId = 0L
         var pages = 0
-        while (pages < 20) {
-            pages++
+        while (true) {
+            if (++pages > 500) throw SteamFailure("Steam returned too many sales pages for $date.")
             val response = request(
                 "https://partner.steam-api.com/IPartnerFinancialsService/GetDetailedSales/v001/?date=$date&highwatermark_id=$highwatermarkId",
                 key,
-            ).optJSONObject("response") ?: break
+            ).optJSONObject("response") ?: throw SteamFailure("Steam returned an incomplete sales report for $date.")
             val results = response.optJSONArray("results")
             if (results != null) {
                 for (i in 0 until results.length()) {
@@ -227,24 +182,28 @@ class SteamClient {
         }
     }
 
-    suspend fun communitySnapshot(id: Long): CommunitySnapshot = withContext(Dispatchers.IO) {
-        val players = runCatching {
-            val resp = request("https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid=$id").optJSONObject("response")
-            if (resp != null && resp.optInt("result") == 1) resp.optLong("player_count", 0L) else null
-        }.getOrNull()
+    suspend fun communitySnapshot(id: Long, previous: CommunitySnapshot? = null): CommunitySnapshot = withContext(Dispatchers.IO) {
+        var answered = false
+        var failure: SteamFailure? = null
+        /** Null means Steam did not answer, which must never be stored as an empty result. */
+        fun fetch(url: String): JSONObject? = try {
+            request(url).also { answered = true }
+        } catch (e: SteamFailure) {
+            failure = e
+            null
+        }
+        // A live count is never carried over from an earlier refresh.
+        val players = fetch("https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid=$id")
+            ?.optJSONObject("response")?.takeIf { it.optInt("result") == 1 }?.optLong("player_count", 0L)
 
-        val steamSummary = runCatching {
-            request("https://store.steampowered.com/appreviews/$id?json=1&language=all&purchase_type=steam&num_per_page=0")
-                .optJSONObject("query_summary")
-        }.getOrNull()
+        val steamSummary = fetch("https://store.steampowered.com/appreviews/$id?json=1&language=all&purchase_type=steam&num_per_page=0")
+            ?.optJSONObject("query_summary")
 
-        val allReviewsJson = runCatching {
-            request("https://store.steampowered.com/appreviews/$id?json=1&language=all&purchase_type=all&filter=recent&num_per_page=10")
-        }.getOrNull()
+        val allReviewsJson = fetch("https://store.steampowered.com/appreviews/$id?json=1&language=all&purchase_type=all&filter=recent&num_per_page=10")
         val allSummary = allReviewsJson?.optJSONObject("query_summary")
 
-        val reviewsList = buildList {
-            val arr = allReviewsJson?.optJSONArray("reviews")
+        val reviewsList = if (allReviewsJson == null) previous?.reviews.orEmpty() else buildList {
+            val arr = allReviewsJson.optJSONArray("reviews")
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val r = arr.optJSONObject(i) ?: continue
@@ -269,40 +228,34 @@ class SteamClient {
             }
         }
 
-        val storeDetails = runCatching {
-            request("https://store.steampowered.com/api/appdetails?appids=$id&l=english")
-                .optJSONObject(id.toString())
-                ?.optJSONObject("data")
-        }.getOrNull()
+        val storeResponse = fetch("https://store.steampowered.com/api/appdetails?appids=$id&l=english")
+        val storeDetails = storeResponse?.optJSONObject(id.toString())?.optJSONObject("data")
         val priceOverview = storeDetails?.optJSONObject("price_overview")
-        val priceFormatted = priceOverview?.optString("final_formatted").orEmpty()
-        val discountPercent = priceOverview?.optInt("discount_percent", 0) ?: 0
-        val releaseDate = storeDetails?.optJSONObject("release_date")?.optString("date").orEmpty()
 
-        val achievements = runCatching {
-            val arr = request("https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v0002/?gameid=$id")
-                .optJSONObject("achievementpercentages")
-                ?.optJSONArray("achievements")
-            buildList {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val a = arr.optJSONObject(i) ?: continue
-                        val name = a.optString("name").trim()
-                        val pct = a.optDouble("percent", 0.0)
-                        if (name.isNotEmpty() && pct.isFinite()) {
-                            add(AchievementStat(name = name, percent = pct.coerceIn(0.0, 100.0)))
-                        }
+        val achievementsJson = fetch("https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v0002/?gameid=$id")
+        val achievements = if (achievementsJson == null) previous?.achievements.orEmpty() else buildList {
+            val arr = achievementsJson.optJSONObject("achievementpercentages")?.optJSONArray("achievements")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    val name = a.optString("name").trim()
+                    val pct = a.optDouble("percent", 0.0)
+                    if (name.isNotEmpty() && pct.isFinite()) {
+                        add(AchievementStat(name = name, percent = pct.coerceIn(0.0, 100.0)))
                     }
                 }
-            }.sortedByDescending { it.percent }
-        }.getOrDefault(emptyList())
+            }
+        }
 
-        val steamPos = steamSummary?.optLong("total_positive", 0L) ?: 0L
-        val steamNeg = steamSummary?.optLong("total_negative", 0L) ?: 0L
-        val allPos = (allSummary?.optLong("total_positive", 0L) ?: 0L).coerceAtLeast(steamPos)
-        val allNeg = (allSummary?.optLong("total_negative", 0L) ?: 0L).coerceAtLeast(steamNeg)
+        if (!answered) throw failure ?: SteamFailure("Could not reach Steam. Cached data is still available.", true)
+
+        val steamPos = steamSummary?.optLong("total_positive", 0L) ?: previous?.steamPositive ?: 0L
+        val steamNeg = steamSummary?.optLong("total_negative", 0L) ?: previous?.steamNegative ?: 0L
+        val allPos = (allSummary?.optLong("total_positive", 0L) ?: previous?.allPositive ?: 0L).coerceAtLeast(steamPos)
+        val allNeg = (allSummary?.optLong("total_negative", 0L) ?: previous?.allNegative ?: 0L).coerceAtLeast(steamNeg)
         val scoreDesc = steamSummary?.optString("review_score_desc")?.takeIf { it.isNotBlank() }
-            ?: allSummary?.optString("review_score_desc").orEmpty()
+            ?: allSummary?.optString("review_score_desc")?.takeIf { it.isNotBlank() }
+            ?: previous?.scoreDesc.orEmpty()
 
         CommunitySnapshot(
             appId = id,
@@ -312,11 +265,11 @@ class SteamClient {
             steamNegative = steamNeg,
             allPositive = allPos,
             allNegative = allNeg,
-            priceFormatted = priceFormatted,
-            discountPercent = discountPercent,
-            releaseDate = releaseDate,
+            priceFormatted = if (storeResponse == null) previous?.priceFormatted.orEmpty() else priceOverview?.optString("final_formatted").orEmpty(),
+            discountPercent = if (storeResponse == null) previous?.discountPercent ?: 0 else priceOverview?.optInt("discount_percent", 0) ?: 0,
+            releaseDate = if (storeResponse == null) previous?.releaseDate.orEmpty() else storeDetails?.optJSONObject("release_date")?.optString("date").orEmpty(),
             reviews = reviewsList,
-            achievements = achievements.take(12),
+            achievements = achievementExtremes(achievements),
             updatedAt = Instant.now().toString(),
         )
     }
@@ -331,5 +284,52 @@ class SteamClient {
             val url = URL(value)
             if (url.protocol == "https" && (url.host.endsWith(".steamstatic.com") || url.host.endsWith(".steamcontent.com"))) value else ""
         }.getOrDefault("")
+    }
+}
+
+private fun steamRequest(url: String, financialKey: String?): JSONObject {
+    val connection = URL(url).openConnection() as HttpURLConnection
+    connection.connectTimeout = 15_000
+    connection.readTimeout = 20_000
+    connection.instanceFollowRedirects = false
+    connection.setRequestProperty("Accept", "application/json")
+    if (financialKey != null) {
+        check(URL(url).host == "partner.steam-api.com")
+        connection.setRequestProperty("x-webapi-key", financialKey)
+    }
+    try {
+        val code = connection.responseCode
+        if (code !in 200..299) {
+            throw SteamFailure(
+                when (code) {
+                    401, 403 -> "Steam rejected access. Check the Financial API key and AppID permissions."
+                    429 -> "Steam is rate limiting requests. Try again later."
+                    else -> "Steam returned HTTP $code. Try again later."
+                },
+                code == 429 || code >= 500,
+            )
+        }
+        val body = connection.inputStream.bufferedReader().use { reader ->
+            val output = StringBuilder()
+            val buffer = CharArray(8192)
+            while (true) {
+                val n = reader.read(buffer)
+                if (n < 0) break
+                output.append(buffer, 0, n)
+                if (output.length > 4_000_000) throw SteamFailure("Steam returned an unexpectedly large response.")
+            }
+            output.toString()
+        }
+        return try {
+            JSONObject(body)
+        } catch (_: Exception) {
+            throw SteamFailure("Steam returned an unreadable response.")
+        }
+    } catch (e: SteamFailure) {
+        throw e
+    } catch (_: IOException) {
+        throw SteamFailure("Could not reach Steam. Cached data is still available.", true)
+    } finally {
+        connection.disconnect()
     }
 }
