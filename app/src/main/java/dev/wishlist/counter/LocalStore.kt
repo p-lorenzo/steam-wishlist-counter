@@ -7,13 +7,14 @@ import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
 
-class LocalStore(context: Context) : SQLiteOpenHelper(context, "wishlist.db", null, 2) {
+class LocalStore(context: Context, name: String = "wishlist.db") : SQLiteOpenHelper(context, name, null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE games(id INTEGER PRIMARY KEY,name TEXT NOT NULL,description TEXT NOT NULL,header TEXT NOT NULL,website TEXT NOT NULL,baseline INTEGER,baseline_date TEXT)")
         db.execSQL("CREATE TABLE reports(app_id INTEGER NOT NULL,date TEXT NOT NULL,adds INTEGER NOT NULL,deletes INTEGER NOT NULL,purchases INTEGER NOT NULL,gifts INTEGER NOT NULL,win_adds INTEGER NOT NULL DEFAULT 0,mac_adds INTEGER NOT NULL DEFAULT 0,linux_adds INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(app_id,date))")
         db.execSQL("CREATE TABLE seen(app_id INTEGER NOT NULL,date TEXT NOT NULL,high INTEGER NOT NULL,PRIMARY KEY(app_id,date))")
-        db.execSQL("CREATE TABLE sync_state(app_id INTEGER PRIMARY KEY,initialized INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 0,min_date TEXT,last_sync TEXT)")
+        db.execSQL("CREATE TABLE sync_state(app_id INTEGER PRIMARY KEY,initialized INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 0,min_date TEXT,last_sync TEXT,sales_covered INTEGER NOT NULL DEFAULT 0)")
         createV2Tables(db)
+        createV3Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -23,6 +24,17 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "wishlist.db", nu
             }
             createV2Tables(db)
         }
+        if (oldVersion < 3) {
+            // Uncovered games trigger a full sales re-query, repairing imports stalled by earlier versions.
+            db.execSQL("ALTER TABLE sync_state ADD COLUMN sales_covered INTEGER NOT NULL DEFAULT 0")
+            createV3Tables(db)
+        }
+    }
+
+    /** Checks also cover days without a report, so they are not requested forever. */
+    private fun createV3Tables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS wishlist_checks(app_id INTEGER NOT NULL,date TEXT NOT NULL,checked_on TEXT NOT NULL,PRIMARY KEY(app_id,date))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sales_queue(date TEXT PRIMARY KEY)")
     }
 
     private fun createV2Tables(db: SQLiteDatabase) {
@@ -54,10 +66,15 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "wishlist.db", nu
         }
     }
 
-    @Synchronized fun hasBreakdownsForDate(id: Long, date: String): Boolean = readableDatabase.rawQuery(
-        "SELECT 1 FROM wishlist_breakdowns WHERE app_id=? AND date=? LIMIT 1",
-        arrayOf(id.toString(), date),
-    ).use { it.moveToFirst() }
+    /** Maps each requested reporting date to the GMT day on which Steam was last asked about it. */
+    @Synchronized fun wishlistChecks(id: Long): Map<String, String> = readableDatabase.rawQuery(
+        "SELECT date,checked_on FROM wishlist_checks WHERE app_id=?",
+        arrayOf(id.toString()),
+    ).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) } }
+
+    @Synchronized fun markWishlistChecked(id: Long, date: String, checkedOn: String) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO wishlist_checks(app_id,date,checked_on) VALUES(?,?,?)", arrayOf<Any>(id, date, checkedOn))
+    }
 
     @Synchronized fun saveBreakdowns(appId: Long, date: String, kind: String, entries: List<BreakdownEntry>) {
         val db = writableDatabase
@@ -88,8 +105,50 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "wishlist.db", nu
         }
     }
 
-    @Synchronized fun saveSalesReport(report: SalesReport) {
-        writableDatabase.insertWithOnConflict("sales_reports", null, ContentValues().apply {
+    /** True when a game was added after the partner-wide sales cursor had already moved past its history. */
+    @Synchronized fun hasUncoveredSales(ids: Collection<Long>): Boolean = ids.any { id ->
+        readableDatabase.rawQuery("SELECT 1 FROM sync_state WHERE app_id=? AND sales_covered=1", arrayOf(id.toString())).use { !it.moveToFirst() }
+    }
+
+    @Synchronized fun markSalesCovered(ids: Collection<Long>) = ids.forEach { id ->
+        ensureState(id)
+        writableDatabase.execSQL("UPDATE sync_state SET sales_covered=1 WHERE app_id=?", arrayOf<Any>(id))
+    }
+
+    /** A new financial key may belong to another partner account, so its sales history starts over. */
+    @Synchronized fun resetSalesProgress() {
+        writableDatabase.execSQL("UPDATE sync_state SET sales_covered=0")
+        writableDatabase.delete("sales_queue", null, null)
+    }
+
+    @Synchronized fun enqueueSalesDates(dates: Collection<String>) = transaction { db ->
+        dates.forEach { db.execSQL("INSERT OR IGNORE INTO sales_queue(date) VALUES(?)", arrayOf<Any>(it)) }
+    }
+
+    @Synchronized fun queuedSalesDates(): List<String> = readableDatabase.rawQuery("SELECT date FROM sales_queue ORDER BY date DESC", null).use { c ->
+        buildList { while (c.moveToNext()) add(c.getString(0)) }
+    }
+
+    /** Steam requires a changed date to be replaced in full, including games that no longer have rows. */
+    @Synchronized fun replaceSalesForDate(date: String, appIds: Collection<Long>, reports: List<SalesReport>) = transaction { db ->
+        appIds.forEach { db.delete("sales_reports", "app_id=? AND date=?", arrayOf(it.toString(), date)) }
+        reports.forEach { insertSalesReport(db, it) }
+        db.delete("sales_queue", "date=?", arrayOf(date))
+    }
+
+    private fun transaction(block: (SQLiteDatabase) -> Unit) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            block(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertSalesReport(db: SQLiteDatabase, report: SalesReport) {
+        db.insertWithOnConflict("sales_reports", null, ContentValues().apply {
             put("app_id", report.appId); put("date", report.date)
             put("gross_units", report.grossUnits); put("returned_units", report.returnedUnits)
             put("net_units", report.netUnits); put("activated_keys", report.activatedKeys)
@@ -232,7 +291,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "wishlist.db", nu
         val db = writableDatabase; db.beginTransaction()
         try {
             db.delete("games", "id=?", arrayOf(id.toString()))
-            for (table in listOf("reports", "seen", "sync_state", "wishlist_breakdowns", "sales_reports", "community_cache")) {
+            for (table in listOf("reports", "seen", "sync_state", "wishlist_checks", "wishlist_breakdowns", "sales_reports", "community_cache")) {
                 db.delete(table, "app_id=?", arrayOf(id.toString()))
             }
             db.setTransactionSuccessful()
@@ -244,7 +303,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context, "wishlist.db", nu
     @Synchronized fun clear() {
         val db = writableDatabase; db.beginTransaction()
         try {
-            for (table in listOf("games", "reports", "seen", "sync_state", "wishlist_breakdowns", "sales_reports", "community_cache")) {
+            for (table in listOf("games", "reports", "seen", "sync_state", "wishlist_checks", "wishlist_breakdowns", "sales_reports", "sales_queue", "community_cache")) {
                 db.delete(table, null, null)
             }
             db.setTransactionSuccessful()

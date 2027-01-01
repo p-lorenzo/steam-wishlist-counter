@@ -3,6 +3,7 @@ package dev.wishlist.counter
 import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -27,7 +28,13 @@ import androidx.core.content.ContextCompat
 import java.time.LocalDate
 import java.time.LocalTime
 
+private const val SOURCE_URL="https://github.com/p-lorenzo/steam-wishlist-counter"
+private const val PRIVACY_URL="$SOURCE_URL/blob/main/PRIVACY.md"
+
+private fun Context.openLink(url:String){runCatching{startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}}
+
 @Composable fun SettingsScreen(model:WishlistViewModel,state:UiState,onClear:()->Unit){
+    val context=LocalContext.current
     var key by remember{mutableStateOf("")}
     var background by remember{mutableStateOf(model.app.preferences.raw.getBoolean("background",true))}
     var hours by remember{mutableStateOf(model.app.preferences.raw.getLong("interval",6))}
@@ -39,12 +46,14 @@ import java.time.LocalTime
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Appearance.entries.forEach{appearance->FilterChip(selected=state.appearance==appearance,onClick={model.setAppearance(appearance)},label={Text(appearance.name.lowercase().replaceFirstChar(Char::titlecase))},modifier=Modifier.weight(1f).heightIn(min=48.dp))}}
         Text("System follows your device. Light and dark override it for the app and widgets.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider()
-        Text("Steamworks Financial API key",style=MaterialTheme.typography.titleMedium)
-        Text(if(state.hasKey)"A key is saved on this device."else"No financial key saved.",style=MaterialTheme.typography.bodySmall)
-        OutlinedTextField(key,{key=it.trim()},label={Text(if(state.hasKey)"Replacement key"else"Financial API key")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
-        Button(onClick={model.saveKey(key);key=""},enabled=(key.isNotBlank()&&key.length<=512&&key.all{it.code in 33..126})&&!state.busy,modifier=Modifier.fillMaxWidth()){Text("Save key securely")}
-        Text("Use the key from your Steamworks Financial API Group. It can read financial data for the entire partner account. It is encrypted on this device and sent only to partner.steam-api.com.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        if(state.hasKey)TextButton(onClick={removeKey=true},enabled=!state.busy){Text("Remove saved key")}
+        if(state.demo)Text("Exit the demo to add your Steamworks Financial API key.",style=MaterialTheme.typography.bodySmall) else {
+            Text("Steamworks Financial API key",style=MaterialTheme.typography.titleMedium)
+            Text(if(state.hasKey)"A key is saved on this device."else"No financial key saved.",style=MaterialTheme.typography.bodySmall)
+            OutlinedTextField(key,{key=it.trim()},label={Text(if(state.hasKey)"Replacement key"else"Financial API key")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+            Button(onClick={model.saveKey(key);key=""},enabled=(key.isNotBlank()&&key.length<=512&&key.all{it.code in 33..126})&&!state.busy,modifier=Modifier.fillMaxWidth()){Text("Save key securely")}
+            Text("Use the key from your Steamworks Financial API Group. It can read financial data for the entire partner account. It is encrypted on this device and sent only to partner.steam-api.com. Valve recommends restricting keys to fixed IP addresses, which usually does not work on mobile networks; revoke the key in Steamworks if you lose this device.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(state.hasKey)TextButton(onClick={removeKey=true},enabled=!state.busy){Text("Remove saved key")}
+        }
         HorizontalDivider()
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Column(Modifier.weight(1f)){Text("Background sync",style=MaterialTheme.typography.titleSmall);Text("Android schedules the actual run time.",style=MaterialTheme.typography.bodySmall)};Switch(checked=background,onCheckedChange={background=it;model.app.preferences.raw.edit().putBoolean("background",it).apply();model.app.scheduleSync()})}
         Text("Sync interval",style=MaterialTheme.typography.titleSmall)
@@ -54,7 +63,13 @@ import java.time.LocalTime
         Text("Your data",style=MaterialTheme.typography.titleMedium)
         Text("Games, reports, alert rules, and theme preferences stay on this device. Backups are disabled. No analytics or Google Play Services are used.",style=MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick=onClear,enabled=!state.busy,modifier=Modifier.fillMaxWidth()){Text("Delete all local data")}
-        Text("Wishlist Counter · personal prototype 0.1.1\nPublic Steam metadata is best-effort. Direct mobile use of financial credentials still needs clarification with Valve before public distribution.",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider()
+        Text("About",style=MaterialTheme.typography.titleMedium)
+        Text("Wishlist Counter ${BuildConfig.VERSION_NAME}\nUnofficial tool. Not affiliated with, endorsed, or sponsored by Valve Corporation. Steam and Steamworks are trademarks of Valve Corporation.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            TextButton(onClick={context.openLink(PRIVACY_URL)}){Text("Privacy policy")}
+            TextButton(onClick={context.openLink(SOURCE_URL)}){Text("Source code")}
+        }
     }
 }
 
@@ -104,21 +119,22 @@ import java.time.LocalTime
     }
 }
 
-@Composable fun GameInfo(game:Game,busy:Boolean,onRefresh:()->Unit,onBaseline:(Long?,LocalDate?)->Unit,onRemove:()->Unit){
+@Composable fun GameInfo(game:Game,busy:Boolean,demo:Boolean,onRefresh:()->Unit,onBaseline:(Long?,LocalDate?)->Unit,onRemove:()->Unit){
     val context=LocalContext.current
     var count by rememberSaveable(game.id){mutableStateOf(game.baseline?.toString().orEmpty())}
     var date by rememberSaveable(game.id){mutableStateOf(game.baselineDate?:utcToday().toString())}
     val parsedDate=runCatching{LocalDate.parse(date)}.getOrNull()
     val valid=count.toLongOrNull()?.let{it>=0}==true&&parsedDate!=null&&parsedDate<=utcToday()
-    fun open(url:String){runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}}
     Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(18.dp)){
         Text(game.name,style=MaterialTheme.typography.headlineMedium)
         Text("AppID ${game.id}",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(game.description.isNotBlank())Text(android.text.Html.fromHtml(game.description,android.text.Html.FROM_HTML_MODE_LEGACY).toString())else Text("No public description is available. The game may not have a published store page.")
-        OutlinedButton(onClick={open(game.storeUrl)},modifier=Modifier.fillMaxWidth()){Text("Open Steam store");Spacer(Modifier.width(8.dp));Icon(Icons.AutoMirrored.Outlined.OpenInNew,null)}
-        if(game.website.isNotBlank())OutlinedButton(onClick={open(game.website)},modifier=Modifier.fillMaxWidth()){Text("Open game website");Spacer(Modifier.width(8.dp));Icon(Icons.AutoMirrored.Outlined.OpenInNew,null)}
-        TextButton(onClick={open(game.steamDbUrl)}){Text("View on SteamDB");Icon(Icons.AutoMirrored.Outlined.OpenInNew,null)}
-        TextButton(onClick=onRefresh,enabled=!busy){Text("Refresh metadata from Steam")}
+        if(!demo){
+            OutlinedButton(onClick={context.openLink(game.storeUrl)},modifier=Modifier.fillMaxWidth()){Text("Open Steam store");Spacer(Modifier.width(8.dp));Icon(Icons.AutoMirrored.Outlined.OpenInNew,null)}
+            if(game.website.isNotBlank())OutlinedButton(onClick={context.openLink(game.website)},modifier=Modifier.fillMaxWidth()){Text("Open game website");Spacer(Modifier.width(8.dp));Icon(Icons.AutoMirrored.Outlined.OpenInNew,null)}
+            TextButton(onClick={context.openLink(game.steamDbUrl)}){Text("View on SteamDB");Icon(Icons.AutoMirrored.Outlined.OpenInNew,null)}
+            TextButton(onClick=onRefresh,enabled=!busy){Text("Refresh metadata from Steam")}
+        }
         HorizontalDivider()
         Text("Wishlist baseline",style=MaterialTheme.typography.titleMedium)
         Text("Enter your current outstanding wishlist count from Steamworks (or a count from any GMT date) to reconstruct earlier and later daily totals. Without a baseline, the total is accumulated from your earliest cached report.",style=MaterialTheme.typography.bodySmall)
@@ -127,7 +143,9 @@ import java.time.LocalTime
         Button(onClick={onBaseline(count.toLong(),parsedDate)},enabled=valid&&!busy,modifier=Modifier.fillMaxWidth()){Text("Save dated baseline")}
         if(game.baseline!=null)TextButton(onClick={count="";onBaseline(null,null)},enabled=!busy){Text("Remove baseline")}
         Text("The API does not document a direct outstanding balance. Past dates before the baseline are reconstructed by subtracting subsequent net changes.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        HorizontalDivider()
-        OutlinedButton(onClick=onRemove,enabled=!busy,modifier=Modifier.fillMaxWidth()){Text("Remove this game")}
+        if(!demo){
+            HorizontalDivider()
+            OutlinedButton(onClick=onRemove,enabled=!busy,modifier=Modifier.fillMaxWidth()){Text("Remove this game")}
+        }
     }
 }

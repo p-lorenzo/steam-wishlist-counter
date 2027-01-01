@@ -178,12 +178,11 @@ fun WishlistGeoLanguageWidget(
             )
             return@MetricWidgetCard
         }
-        val total = sorted.sumOf { (if (metric == "net") it.net else it.adds).coerceAtLeast(0L) }.coerceAtLeast(1L)
         val maxVal = sorted.maxOf { (if (metric == "net") it.net else it.adds).coerceAtLeast(1L) }.toFloat()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             sorted.forEach { item ->
                 val v = if (metric == "net") item.net else item.adds
-                val pct = (v.coerceAtLeast(0L) * 100.0 / total)
+                val pct = breakdownShare(v, items) { if (metric == "net") it.net else it.adds }
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
@@ -423,7 +422,7 @@ fun SalesRevenueKpiWidget(filteredSales: List<SalesReport>, intervalDays: Long) 
 
     MetricWidgetCard(
         title = "Revenue & unit economics",
-        subtitle = "Steam store & microtransaction summary (USD)",
+        subtitle = "USD as reported by Steam. Net is after returns and taxes; check Steamworks for your final payout.",
         action = {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(selected = mode == "total", onClick = { mode = "total" }, label = { Text("Total", style = MaterialTheme.typography.labelSmall) })
@@ -523,7 +522,7 @@ fun LiveStoreStatusWidget(
         },
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            KpiStat("In-game now (CCU)", snapshot?.currentPlayers?.let(::number) ?: "0")
+            KpiStat("In-game now (CCU)", snapshot?.currentPlayers?.let(::number) ?: "—")
             KpiStat(
                 "Store price",
                 snapshot?.priceFormatted?.ifBlank { "Unreleased / Free" } ?: "—",

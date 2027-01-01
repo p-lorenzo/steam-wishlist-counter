@@ -100,7 +100,7 @@ fun WishlistApp(model: WishlistViewModel, state: UiState) {
 
     // Trigger background community refresh if missing when viewing a game
     LaunchedEffect(game?.id) {
-        if (game != null && state.community[game.id] == null && !state.busy) {
+        if (game != null && !state.demo && state.community[game.id] == null && !state.busy) {
             model.refreshCommunity(game)
         }
     }
@@ -176,7 +176,7 @@ fun WishlistApp(model: WishlistViewModel, state: UiState) {
                 },
                 actions = {
                     if (screen == "games") {
-                        IconButton(onClick = { screen = "add" }, enabled = !state.busy) {
+                        IconButton(onClick = { screen = "add" }, enabled = !state.busy && !state.demo) {
                             Icon(Icons.Outlined.Add, "Add game")
                         }
                         IconButton(
@@ -224,6 +224,7 @@ fun WishlistApp(model: WishlistViewModel, state: UiState) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 return@Column
             }
+            if (state.demo) DemoBanner(state.busy, onExit = { model.stopDemo(); screen = "games" })
             when (screen) {
                 "add" -> AddGameForm(state.busy) { id, name -> model.addGame(id, name); screen = "games" }
                 "settings" -> SettingsScreen(model, state, onClear = { clearDialog = true })
@@ -231,13 +232,14 @@ fun WishlistApp(model: WishlistViewModel, state: UiState) {
                     GameInfo(
                         it,
                         state.busy,
+                        demo = state.demo,
                         onRefresh = { model.refreshMetadata(it) },
                         onBaseline = { count, date -> model.saveBaseline(it, count, date) },
                         onRemove = { removeDialog = true },
                     )
                 }
                 else -> if (game == null) {
-                    EmptyGames(state.hasKey, onAdd = { screen = "add" }, onKey = { screen = "settings" })
+                    EmptyGames(state.hasKey, onAdd = { screen = "add" }, onKey = { screen = "settings" }, onDemo = model::startDemo)
                 } else {
                     if (state.games.size > 1) {
                         Row(
@@ -274,7 +276,7 @@ fun WishlistApp(model: WishlistViewModel, state: UiState) {
                             }
 
                             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                if (!state.hasKey && activeTab != 2) {
+                                if (!state.hasKey && !state.demo && activeTab != 2) {
                                     OutlinedCard(Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(16.dp)) {
                                             Text("Connect your Steamworks reports", style = MaterialTheme.typography.titleSmall)
@@ -487,7 +489,7 @@ private fun GameHero(game: Game, community: CommunitySnapshot?, onInfo: () -> Un
         Modifier.fillMaxWidth().height(185.dp).background(MaterialTheme.colorScheme.primaryContainer).clickable(onClick = onInfo),
     ) {
         AsyncImage(
-            model = game.header,
+            model = DemoData.artwork(game.id) ?: game.header,
             contentDescription = "${game.name} store artwork",
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop,
@@ -519,9 +521,19 @@ private fun GameHero(game: Game, community: CommunitySnapshot?, onInfo: () -> Un
 }
 
 @Composable
-private fun EmptyGames(hasKey: Boolean, onAdd: () -> Unit, onKey: () -> Unit) {
+private fun DemoBanner(busy: Boolean, onExit: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Demo data · fictional games", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            TextButton(onClick = onExit, enabled = !busy) { Text("Exit demo") }
+        }
+    }
+}
+
+@Composable
+private fun EmptyGames(hasKey: Boolean, onAdd: () -> Unit, onKey: () -> Unit, onDemo: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(28.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -532,6 +544,7 @@ private fun EmptyGames(hasKey: Boolean, onAdd: () -> Unit, onKey: () -> Unit) {
         Text("Add a Steam AppID. Public store details load automatically; your Financial API key unlocks private wishlist & sales reports.")
         Spacer(Modifier.height(24.dp))
         Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Text("Add your first game") }
+        OutlinedButton(onClick = onDemo, modifier = Modifier.fillMaxWidth()) { Text("Explore with demo data") }
         if (!hasKey) TextButton(onClick = onKey) { Text("Set up financial key") }
     }
 }
