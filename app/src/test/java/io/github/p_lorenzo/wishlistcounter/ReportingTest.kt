@@ -1,4 +1,4 @@
-package dev.wishlist.counter
+package io.github.p_lorenzo.wishlistcounter
 
 import org.junit.Assert.*
 import org.junit.Test

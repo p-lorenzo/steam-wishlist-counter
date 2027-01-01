@@ -1,4 +1,4 @@
-package dev.wishlist.counter
+package io.github.p_lorenzo.wishlistcounter
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures

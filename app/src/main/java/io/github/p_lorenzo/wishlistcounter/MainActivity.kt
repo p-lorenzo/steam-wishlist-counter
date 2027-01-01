@@ -1,4 +1,4 @@
-package dev.wishlist.counter
+package io.github.p_lorenzo.wishlistcounter
 
 import android.content.Intent
 import android.os.Bundle

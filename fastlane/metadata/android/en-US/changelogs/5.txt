@@ -1,0 +1,2 @@
+• New permanent app ID. Android treats this as a new app, so versions up to 0.3.0 are not updated automatically.
+• Add your key, games and baselines again, then uninstall the old version. Reports download again from Steam.

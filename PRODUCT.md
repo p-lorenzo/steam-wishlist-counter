@@ -28,7 +28,7 @@ Native Kotlin / Jetpack Compose with Material 3, SQLite for cached reports, Work
 
 ## Open Decisions
 
-Releases are MIT-licensed, signed in CI, and prepared for Google Play. Before the first Play upload, confirm the permanent application ID (`dev.wishlist.counter`), the Play App Signing key, and Valve's position on user-supplied Financial API keys. The browser study is disposable plain HTML/CSS/JavaScript, separate from the native application. Public Steam store metadata is a best-effort integration with manual fallback, not a stable documented Steamworks contract.
+Releases are MIT-licensed, signed in CI, and prepared for Google Play. The permanent application ID is `io.github.p_lorenzo.wishlistcounter`. Before the first Play upload, confirm the Play App Signing key and Valve's position on user-supplied Financial API keys. The browser study is disposable plain HTML/CSS/JavaScript, separate from the native application. Public Steam store metadata is a best-effort integration with manual fallback, not a stable documented Steamworks contract.
 
 ## Confirmed Design Direction
 
