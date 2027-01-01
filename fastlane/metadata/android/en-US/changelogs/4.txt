@@ -1,0 +1,6 @@
+• Explore the app with demo data, no key needed
+• Fixed partial days that were never updated
+• Fixed wishlist and sales history imports that could stall
+• Sync errors are now shown, and offline refreshes keep saved data
+• More accurate country, language and achievement figures
+• Supports Android 16

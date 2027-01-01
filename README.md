@@ -36,7 +36,7 @@ Each monitored game provides a unified date interval selector (`7d`, `30d`, `90d
 
 ## Build
 
-Requires JDK 17 and the Android SDK (`platforms;android-35`, `build-tools;35.0.0`):
+Requires JDK 17 and the Android SDK (`platforms;android-36`, `build-tools;35.0.0`):
 
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
@@ -44,10 +44,19 @@ Requires JDK 17 and the Android SDK (`platforms;android-35`, `build-tools;35.0.0
 
 The debug APK is generated at `app/build/outputs/apk/debug/app-debug.apk`. Android 8.0 (API 26) or newer is required.
 
+Release builds are signed only when the `SIGNING_*` environment variables are set; otherwise they stay unsigned.
+
+## Try it without a key
+
+Choose **Explore with demo data** on the empty start screen to browse two fictional games. Demo data is generated on the device, stored separately, and removed when you exit.
+
 ## Privacy & Security
 
+See the [privacy policy](PRIVACY.md).
+
 - **Local-first**: All cached reports, preferences, and credentials stay on your device. No analytics, telemetry, Firebase, or Google Play Services are included.
-- **Hardware-backed encryption**: Your Steamworks Financial API key is encrypted with AES-GCM via the Android Keystore and sent exclusively over HTTPS to `partner.steam-api.com` using the `x-webapi-key` header.
+- **Encrypted key**: Your Steamworks Financial API key is encrypted with AES-GCM via the Android Keystore and sent exclusively over HTTPS to `partner.steam-api.com` using the `x-webapi-key` header.
+- **Know what the key can do**: A Financial API key reads sales data for your whole partner account. Valve describes publisher keys as intended for secure publisher servers and recommends IP restrictions, which usually do not work on mobile networks. Use a dedicated key and revoke it in Steamworks if you lose the device.
 - **Backups disabled**: Android cloud and device-to-device backups are disabled in `AndroidManifest.xml` to prevent key or financial data extraction.
 
 ## License
